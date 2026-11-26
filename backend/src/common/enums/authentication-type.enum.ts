@@ -1,0 +1,6 @@
+export enum AuthenticationType {
+  NONE = 'NONE',
+  USERNAME_PASSWORD = 'USERNAME_PASSWORD',
+  APP_CREDENTIALS = 'APP_CREDENTIALS',
+  API_KEY = 'API_KEY',
+}
