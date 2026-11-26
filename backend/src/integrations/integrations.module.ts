@@ -1,41 +1,12 @@
 import { Module } from '@nestjs/common';
-import { MongooseModule } from '@nestjs/mongoose';
 
+import { DatabaseModule } from '../database/database.module';
+import { TrackersModule } from '../trackers/trackers.module';
 import { IntegrationsController } from './integrations.controller';
 import { IntegrationsService } from './integrations.service';
 
-import {
-  ProviderIntegration,
-  ProviderIntegrationSchema,
-} from '../database/schemas/provider-integration.schema';
-
-import {
-  TrackerProvider,
-  TrackerProviderSchema,
-} from '../database/schemas/tracker-provider.schema';
-
-import {
-  IntegrationSyncState,
-  IntegrationSyncStateSchema,
-} from '../database/schemas/integration-sync-state.schema';
-
 @Module({
-  imports: [
-    MongooseModule.forFeature([
-      {
-        name: ProviderIntegration.name,
-        schema: ProviderIntegrationSchema,
-      },
-      {
-        name: TrackerProvider.name,
-        schema: TrackerProviderSchema,
-      },
-      {
-        name: IntegrationSyncState.name,
-        schema: IntegrationSyncStateSchema,
-      },
-    ]),
-  ],
+  imports: [DatabaseModule, TrackersModule],
   controllers: [IntegrationsController],
   providers: [IntegrationsService],
   exports: [IntegrationsService],

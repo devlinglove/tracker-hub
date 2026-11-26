@@ -1,98 +1,67 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# TrackerHub API (NestJS)
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
-
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
-
-## Description
-
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
-
-## Project setup
+Pulls vehicle locations from tracker vendors on a schedule (BullMQ + MongoDB).
 
 ```bash
-$ npm install
+cp .env.example .env
+npm install
+npm run start:dev        # http://localhost:4000/api
 ```
 
-## Compile and run the project
+Requires MongoDB and Redis.
 
-```bash
-# development
-$ npm run start
+## Integration endpoints
 
-# watch mode
-$ npm run start:dev
+| Method | Path | |
+| --- | --- | --- |
+| GET  | `/api/providers` | Tracker vendors |
+| GET  | `/api/integrations` | Integrations (credentials never returned) |
+| GET  | `/api/integrations/stats` | `{ vendorsRegistered, devicesRegistered, ... }` |
+| POST | `/api/integrations/test-connection` | Sign in and fetch locations once, nothing saved |
+| POST | `/api/integrations` | Create |
+| PUT  | `/api/integrations/:id` | Update. Empty credential fields keep stored values |
+| DELETE | `/api/integrations/:id` | Delete |
 
-# production mode
-$ npm run start:prod
+## Authentication types
+
+All defined in `src/common/interfaces/authentication.interface.ts`, validated in
+`src/trackers/auth/authentication.validator.ts`, applied in
+`src/trackers/auth/tracker-auth.service.ts`.
+
+| `type` | Fields |
+| --- | --- |
+| `none` | |
+| `apiKey` | `credentials.apiKey`, `placement` (`header`/`query`), `headerName` |
+| `bearer` | `credentials.accessToken` |
+| `basic` | `credentials.username`, `credentials.password` |
+| `appCredentials` | `credentials.appCid`, `credentials.appSecret`, `placement` (`header`/`query`), `appCidField` (default `appCid`), `appSecretField` (default `appSecret`) |
+| `login_token` | `url`, `method`, `credentials.username/password`, `requestConfig.usernameField/passwordField`, `tokenConfig.accessTokenPath/expiresInPath/tokenType/headerName` |
+| `login_refresh_token` | as `login_token` plus `tokenConfig.refreshTokenPath`, `refreshConfig.url/refreshTokenField` |
+
+Example, app credentials sent as headers:
+
+```json
+{
+  "type": "appCredentials",
+  "credentials": { "appCid": "my-app", "appSecret": "s3cret" },
+  "placement": "header",
+  "appCidField": "appCid",
+  "appSecretField": "appSecret"
+}
 ```
 
-## Run tests
+`credentials` are encrypted with `CREDENTIAL_ENCRYPTION_KEY` before saving.
+Login tokens are cached per integration and renewed on expiry or on a 401.
 
-```bash
-# unit tests
-$ npm run test
+### Adding a new auth type
 
-# e2e tests
-$ npm run test:e2e
+1. Add it to `AuthenticationType` and the `IntegrationAuthentication` union.
+2. Add its field rules to `AUTH_RULES` in `authentication.validator.ts`.
+3. Handle it in `TrackerAuthService.resolve()`.
+4. Add the matching entry in the frontend's `src/auth/authTypes.js`.
 
-# test coverage
-$ npm run test:cov
-```
+### Per-vendor auth
 
-## Deployment
-
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
-
-```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
-```
-
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
-
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+Providers can declare `supportedAuthTypes`, `defaultAuthType`, `authDefaults`
+and `defaultBaseUrl`; the registration form uses them to limit and prefill the
+auth step.

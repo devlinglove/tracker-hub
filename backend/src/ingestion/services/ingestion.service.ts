@@ -28,6 +28,7 @@ import {
 } from '../../common/interfaces/tracker-location.interface';
 import { TrackerIntegrationConfig } from 'src/common/interfaces/tracker-integration-config.interface';
 import { LocationPersistenceService } from './location-persistence.service';
+import { CredentialCipherService } from '../../trackers/auth/credential-cipher.service';
 
 @Injectable()
 export class IngestionService implements OnModuleInit {
@@ -45,6 +46,7 @@ export class IngestionService implements OnModuleInit {
 
     private readonly adapterRegistry: TrackerAdapterRegistry,
     private readonly locationPersistenceService: LocationPersistenceService,
+    private readonly cipher: CredentialCipherService,
   ) {}
 
   /**
@@ -173,10 +175,9 @@ export class IngestionService implements OnModuleInit {
         adapterKey: provider.adapterKey,
         name: integration.name,
         baseUrl: integration.baseUrl,
-        authentication: this.mapAuthentication(
-          integration.authentication,
-        ),
-        //settings: integration.settings ?? {},
+        // Decrypts credentials; the result lives only for this run.
+        authentication: this.cipher.toRuntime(integration.authentication),
+        settings: integration.settings ?? {},
       };
 
       // 5. Mark execution as started
@@ -263,57 +264,6 @@ export class IngestionService implements OnModuleInit {
       );
 
       throw error;
-    }
-  }
-
-  /**
-   * Convert the authentication object stored in MongoDB
-   * into the authentication format expected by tracker adapters.
-   *
-   * Adjust this method to match your actual schema.
-   */
-  private mapAuthentication(
-    authentication: any,
-  ): TrackerIntegrationConfig['authentication'] {
-    if (!authentication || authentication.type === 'none') {
-      return { type: 'none' };
-    }
-
-    switch (authentication.type) {
-      case 'bearer':
-        return {
-          type: 'bearer',
-          accessToken:
-            authentication.credentials?.accessToken ??
-            authentication.accessToken,
-        };
-
-      case 'apiKey':
-        return {
-          type: 'apiKey',
-          apiKey:
-            authentication.credentials?.apiKey ??
-            authentication.apiKey,
-          headerName:
-            authentication.headerName ??
-            authentication.credentials?.headerName,
-        };
-
-      case 'basic':
-        return {
-          type: 'basic',
-          username:
-            authentication.credentials?.username ??
-            authentication.username,
-          password:
-            authentication.credentials?.password ??
-            authentication.password,
-        };
-
-      default:
-        throw new Error(
-          `Unsupported authentication type: ${authentication.type}`,
-        );
     }
   }
 }

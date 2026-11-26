@@ -42,6 +42,21 @@ export class TrackerProvider {
 
   @Prop({ default: true })
   isActive: boolean;
+
+  /** Auth methods this vendor supports. Empty means "offer all". */
+  @Prop({ type: [String], default: [] })
+  supportedAuthTypes: string[];
+
+  /** Preselected auth method in the registration form. */
+  @Prop()
+  defaultAuthType?: string;
+
+  /** Non-secret defaults for the auth form, e.g. login URL or token paths. */
+  @Prop({ type: Object, default: {} })
+  authDefaults: Record<string, unknown>;
+
+  @Prop()
+  defaultBaseUrl?: string;
 }
 
 export const TrackerProviderSchema = SchemaFactory.createForClass(TrackerProvider);

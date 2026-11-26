@@ -1,13 +1,17 @@
 import {
   IsBoolean,
+  IsIn,
   IsMongoId,
   IsNotEmpty,
   IsNumber,
   IsObject,
   IsOptional,
   IsString,
+  IsUrl,
   Min,
 } from 'class-validator';
+
+import { IntegrationStatus } from '../../database/schemas/provider-integration.schema';
 
 export class CreateIntegrationDto {
   @IsMongoId()
@@ -17,14 +21,21 @@ export class CreateIntegrationDto {
   @IsNotEmpty()
   name: string;
 
-  @IsString()
-  @IsNotEmpty()
+  @IsUrl({
+    require_tld: false,
+    require_protocol: true,
+    protocols: ['http', 'https'],
+  })
   baseUrl: string;
 
-  @IsString()
   @IsOptional()
-  status?: string;
+  @IsIn(Object.values(IntegrationStatus))
+  status?: IntegrationStatus;
 
+  /**
+   * Validated and normalised per auth type in normalizeAuthentication()
+   * (trackers/auth/authentication.validator.ts).
+   */
   @IsObject()
   authentication: Record<string, any>;
 

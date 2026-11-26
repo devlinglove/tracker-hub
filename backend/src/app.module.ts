@@ -8,6 +8,7 @@ import { TrackersModule } from './trackers/trackers.module';
 import { BullModule } from '@nestjs/bullmq';
 import { ScheduleModule } from '@nestjs/schedule';
 import { IngestionModule } from './ingestion/ingestion.module';
+import { IntegrationsModule } from './integrations/integrations.module';
 
 @Module({
   imports: [
@@ -38,7 +39,8 @@ import { IngestionModule } from './ingestion/ingestion.module';
         },
       }),
     }),
-    IngestionModule
+    IngestionModule,
+    IntegrationsModule,
   ],
 })
 export class AppModule { }

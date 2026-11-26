@@ -31,7 +31,8 @@ export class ProviderIntegration {
   @Prop({ required: true })
   baseUrl: string;
 
-  @Prop({
+  // { type, ...options, credentials: 'enc:v1:...' } — see CredentialCipherService
+@Prop({
   type: MongooseSchema.Types.Mixed,
   required: true,
 })
@@ -39,9 +40,15 @@ authentication: Record<string, any>;
 
 @Prop({
   type: MongooseSchema.Types.Mixed,
-  required: true,
+  default: {},
 })
 endpoints: Record<string, any>;
+
+@Prop({
+  type: MongooseSchema.Types.Mixed,
+  default: {},
+})
+settings: Record<string, any>;
 
 @Prop({
   type: MongooseSchema.Types.Mixed,

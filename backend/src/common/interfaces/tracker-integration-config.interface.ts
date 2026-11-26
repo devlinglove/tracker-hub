@@ -1,24 +1,8 @@
-export type TrackerAuthentication =
-  | {
-      type: 'none';
-    }
-  | {
-      type: 'bearer';
-      accessToken: string;
-    }
-  | {
-      type: 'apiKey';
-      apiKey: string;
-      headerName: string;
-    }
-  | {
-      type: 'basic';
-      username: string;
-      password: string;
-    };
+import { IntegrationAuthentication } from './authentication.interface';
 
 export interface TrackerIntegrationConfig {
-  integrationId: string;
+  /** Absent when testing a connection before the integration is saved. */
+  integrationId?: string;
 
   providerId: string;
 
@@ -28,7 +12,8 @@ export interface TrackerIntegrationConfig {
 
   baseUrl: string;
 
-  authentication: TrackerAuthentication;
+  /** Decrypted authentication. Never persist or return this object. */
+  authentication: IntegrationAuthentication;
 
   settings?: Record<string, unknown>;
 }

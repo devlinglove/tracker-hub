@@ -1,30 +1,17 @@
-import { HttpService } from "@nestjs/axios";
-import { Injectable } from "@nestjs/common";
-import { EDriveAuthService } from "./e-drive.auth.service";
-import { TrackerIntegrationConfig } from "src/common/interfaces/tracker-integration-config.interface";
-import { firstValueFrom } from "rxjs";
+import { Injectable } from '@nestjs/common';
+
+import { TrackerIntegrationConfig } from '../../../common/interfaces/tracker-integration-config.interface';
+import { TrackerHttpClient } from '../../clients/tracker-http.client';
+import { EDriveLocationDto } from './dto/e-drive-location.dto';
 
 @Injectable()
 export class EDriveClient {
-  constructor(
-    private readonly http: HttpService,
-    private readonly authService: EDriveAuthService,
-  ) {}
+  constructor(private readonly http: TrackerHttpClient) {}
 
-  async getLocations(config: TrackerIntegrationConfig) {
-    const token = await this.authService.getAccessToken(config);
-
-    const response = await firstValueFrom(
-      this.http.get(
-        `${config.baseUrl}/api/vehicles/locations`,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        },
-      ),
-    );
-
-    return response.data;
+  /** Auth (login, token caching, refresh) is handled by TrackerHttpClient. */
+  getCurrentLocations(config: TrackerIntegrationConfig) {
+    const path =
+      (config.settings?.locationsPath as string) || '/api/vehicles/locations';
+    return this.http.get<EDriveLocationDto[]>(config, path);
   }
 }

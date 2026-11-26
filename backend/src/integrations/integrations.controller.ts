@@ -1,25 +1,38 @@
 import {
+  Body,
   Controller,
+  Delete,
   Get,
+  HttpCode,
+  Param,
   Post,
   Put,
-  Delete,
-  Body,
-  Param,
 } from '@nestjs/common';
 
 import { IntegrationsService } from './integrations.service';
 import { CreateIntegrationDto } from './dto/create-integration.dto';
+import { UpdateIntegrationDto } from './dto/update-integration.dto';
+import { TestConnectionDto } from './dto/test-connection.dto';
 
 @Controller('integrations')
 export class IntegrationsController {
-  constructor(
-    private readonly integrationsService: IntegrationsService,
-  ) {}
+  constructor(private readonly integrationsService: IntegrationsService) {}
 
   @Post()
   create(@Body() dto: CreateIntegrationDto) {
     return this.integrationsService.create(dto);
+  }
+
+  /** Tries the credentials against the vendor without saving anything. */
+  @Post('test-connection')
+  @HttpCode(200)
+  testConnection(@Body() dto: TestConnectionDto) {
+    return this.integrationsService.testConnection(dto);
+  }
+
+  @Get('stats')
+  stats() {
+    return this.integrationsService.stats();
   }
 
   @Get()
@@ -33,10 +46,7 @@ export class IntegrationsController {
   }
 
   @Put(':id')
-  update(
-    @Param('id') id: string,
-    @Body() dto: Partial<CreateIntegrationDto>,
-  ) {
+  update(@Param('id') id: string, @Body() dto: UpdateIntegrationDto) {
     return this.integrationsService.update(id, dto);
   }
 

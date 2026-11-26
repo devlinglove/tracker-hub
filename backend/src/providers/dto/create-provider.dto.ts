@@ -1,4 +1,8 @@
+import { AuthenticationType } from '../../common/interfaces/authentication.interface';
 import {
+  IsArray,
+  IsIn,
+  IsObject,
   IsBoolean,
   IsOptional,
   IsString,
@@ -32,4 +36,21 @@ export class CreateProviderDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @IsIn(Object.values(AuthenticationType), { each: true })
+  supportedAuthTypes?: AuthenticationType[];
+
+  @IsOptional()
+  @IsIn(Object.values(AuthenticationType))
+  defaultAuthType?: AuthenticationType;
+
+  @IsOptional()
+  @IsObject()
+  authDefaults?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsString()
+  defaultBaseUrl?: string;
 }
