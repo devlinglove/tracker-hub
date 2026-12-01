@@ -1,8 +1,9 @@
-import { IntegrationAuthentication } from './authentication.interface';
+import { ResolvedAuthentication } from './authentication.interface';
+import { ProviderEndpoints } from '../../database/schemas/provider/provider-endpoints.schema';
 
 export interface TrackerIntegrationConfig {
   /** Absent when testing a connection before the integration is saved. */
-  integrationId?: string;
+  integrationId: string;
 
   providerId: string;
 
@@ -10,10 +11,14 @@ export interface TrackerIntegrationConfig {
 
   name: string;
 
+  /** Integration override, else the provider's baseUrl. */
   baseUrl: string;
 
-  /** Decrypted authentication. Never persist or return this object. */
-  authentication: IntegrationAuthentication;
+  /** Provider auth config + decrypted credentials. Never persist or return. */
+  authentication: ResolvedAuthentication;
 
-  settings?: Record<string, unknown>;
+  /** Endpoint definitions from the provider. */
+  endpoints: ProviderEndpoints;
+
+  timezone?: string;
 }

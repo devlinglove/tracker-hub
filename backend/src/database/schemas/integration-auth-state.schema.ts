@@ -1,6 +1,6 @@
 
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { HydratedDocument, Schema as MongooseSchema } from 'mongoose';
+import { HydratedDocument, Types } from 'mongoose';
 
 export type IntegrationAuthStateDocument =
   HydratedDocument<IntegrationAuthState>;
@@ -11,12 +11,12 @@ export type IntegrationAuthStateDocument =
 })
 export class IntegrationAuthState {
   @Prop({
-    type: MongooseSchema.Types.ObjectId,
+    type: Types.ObjectId,
     ref: 'ProviderIntegration',
     required: true,
     unique: true,
   })
-  integrationId: MongooseSchema.Types.ObjectId;
+  integrationId: Types.ObjectId;
 
   @Prop({ select: false })
   accessToken?: string;
@@ -43,7 +43,3 @@ export class IntegrationAuthState {
 export const IntegrationAuthStateSchema =
   SchemaFactory.createForClass(IntegrationAuthState);
 
-IntegrationAuthStateSchema.index(
-  { integrationId: 1 },
-  { unique: true },
-);

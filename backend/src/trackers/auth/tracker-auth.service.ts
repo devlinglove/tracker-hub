@@ -2,14 +2,15 @@ import { HttpService } from '@nestjs/axios';
 import { Injectable, Logger } from '@nestjs/common';
 import { firstValueFrom } from 'rxjs';
 
+import { AuthenticationType } from '../../common/enums/authentication-type.enum';
+import { CredentialPlacement } from '../../common/enums/credential-placement.enum';
+import { HttpMethod } from '../../common/enums/http-method.enum';
 import {
-  AuthenticationType,
-  IntegrationAuthentication,
-  LoginRefreshTokenAuthentication,
-  LoginTokenAuthentication,
+  IntegrationCredentials,
   ResolvedAuthorization,
 } from '../../common/interfaces/authentication.interface';
 import { TrackerIntegrationConfig } from '../../common/interfaces/tracker-integration-config.interface';
+import { AuthenticationConfig } from '../../database/schemas/provider/auth-config.schema';
 import { getPath } from './authentication.validator';
 
 interface CachedToken {
@@ -18,15 +19,24 @@ interface CachedToken {
   expiresAt: number;
 }
 
+/** Result of a connection test's auth check. */
+export interface AuthVerification {
+  /** 'login': a login call succeeded. 'static': credentials are only attached to requests. */
+  mode: 'login' | 'static';
+  type: AuthenticationType;
+  tokenExpiresAt?: string;
+}
+
 const EXPIRY_SKEW_MS = 60_000;
 const DEFAULT_TOKEN_TTL_MS = 30 * 60_000;
 
 /**
- * Turns an integration's authentication into request headers / query params.
+ * Turns an integration's authentication into request headers / query params /
+ * body fields.
  *
- * Login-based tokens are cached per integration (never shared between
- * integrations). The cache is in-process; with several worker processes,
- * move it to Redis so they share tokens.
+ * USERNAME_PASSWORD with a login endpoint on the provider is a token login;
+ * tokens are cached per integration (in-process; move to Redis for several
+ * workers). Without a login endpoint it is HTTP Basic.
  */
 @Injectable()
 export class TrackerAuthService {
@@ -36,76 +46,79 @@ export class TrackerAuthService {
 
   constructor(private readonly http: HttpService) {}
 
-  async resolve(
-    config: TrackerIntegrationConfig,
-  ): Promise<ResolvedAuthorization> {
-    const auth = config.authentication;
-    const empty: ResolvedAuthorization = { headers: {}, params: {} };
+  async resolve(config: TrackerIntegrationConfig): Promise<ResolvedAuthorization> {
+    const { type } = config.authentication;
+    const auth = this.authConfig(config);
+    const creds = this.credentials(config);
 
-    switch (auth.type) {
+    const result: ResolvedAuthorization = {
+      headers: { ...this.stringify(auth.additionalHeaders) },
+      params: {},
+      body: {},
+    };
+
+    switch (type) {
       case AuthenticationType.NONE:
-        return empty;
+        return result;
 
-      case AuthenticationType.API_KEY:
-        return auth.placement === 'query'
-          ? {
-              headers: {},
-              params: { [auth.headerName]: auth.credentials.apiKey },
-            }
-          : {
-              headers: { [auth.headerName]: auth.credentials.apiKey },
-              params: {},
-            };
-
-      case AuthenticationType.BEARER:
-        return {
-          headers: { Authorization: `Bearer ${auth.credentials.accessToken}` },
-          params: {},
-        };
-
-      case AuthenticationType.BASIC: {
-        const token = Buffer.from(
-          `${auth.credentials.username}:${auth.credentials.password}`,
-        ).toString('base64');
-        return { headers: { Authorization: `Basic ${token}` }, params: {} };
+      case AuthenticationType.API_KEY: {
+        const field = auth.apiKeyHeaderName || auth.apiKeyField || 'x-api-key';
+        this.place(
+          result,
+          auth.apiKeyPlacement ?? CredentialPlacement.HEADER,
+          { [field]: creds.apiKey ?? '' },
+        );
+        return result;
       }
 
       case AuthenticationType.APP_CREDENTIALS: {
-        const pair = {
-          [auth.appCidField]: auth.credentials.appCid,
-          [auth.appSecretField]: auth.credentials.appSecret,
-        };
-        return auth.placement === 'query'
-          ? { headers: {}, params: pair }
-          : { headers: pair, params: {} };
+        this.place(result, auth.credentialPlacement ?? CredentialPlacement.HEADER, {
+          [auth.appIdField || 'appId']: creds.appId ?? '',
+          [auth.appSecretField || 'appSecret']: creds.appSecret ?? '',
+        });
+        return result;
       }
 
-      case AuthenticationType.LOGIN_TOKEN:
-      case AuthenticationType.LOGIN_REFRESH_TOKEN: {
-        const token = await this.getToken(config, auth);
-        const headerName = auth.tokenConfig.headerName || 'Authorization';
-        const prefix = auth.tokenConfig.tokenType
-          ? `${auth.tokenConfig.tokenType} `
-          : '';
-        return {
-          headers: { [headerName]: `${prefix}${token.accessToken}` },
-          params: {},
-        };
+      case AuthenticationType.USERNAME_PASSWORD: {
+        if (!auth.endpoint) {
+          const basic = Buffer.from(
+            `${creds.username ?? ''}:${creds.password ?? ''}`,
+          ).toString('base64');
+          result.headers.Authorization = `Basic ${basic}`;
+          return result;
+        }
+        const token = await this.getToken(config);
+        const prefix = auth.token?.type ? `${auth.token.type} ` : '';
+        result.headers.Authorization = `${prefix}${token.accessToken}`;
+        return result;
       }
 
       default:
-        throw new Error(
-          `Unsupported authentication type: ${(auth as IntegrationAuthentication).type}`,
-        );
+        throw new Error(`Unsupported authentication type: ${type as string}`);
     }
+  }
+
+  /** Connection test: logs in when the provider has a login endpoint. */
+  async verify(config: TrackerIntegrationConfig): Promise<AuthVerification> {
+    const { type } = config.authentication;
+    if (this.isRenewable(config)) {
+      const token = await this.login(config);
+      return {
+        mode: 'login',
+        type,
+        tokenExpiresAt: new Date(token.expiresAt).toISOString(),
+      };
+    }
+    // Builds the headers/params, which checks the auth type is supported.
+    await this.resolve(config);
+    return { mode: 'static', type };
   }
 
   /** Whether a 401 could be fixed by logging in again. */
   isRenewable(config: TrackerIntegrationConfig): boolean {
-    const t = config.authentication.type;
     return (
-      t === AuthenticationType.LOGIN_TOKEN ||
-      t === AuthenticationType.LOGIN_REFRESH_TOKEN
+      config.authentication.type === AuthenticationType.USERNAME_PASSWORD &&
+      Boolean(this.authConfig(config).endpoint)
     );
   }
 
@@ -116,14 +129,9 @@ export class TrackerAuthService {
 
   // ---- login flows ---------------------------------------------------------
 
-  private async getToken(
-    config: TrackerIntegrationConfig,
-    auth: LoginTokenAuthentication | LoginRefreshTokenAuthentication,
-  ): Promise<CachedToken> {
+  private async getToken(config: TrackerIntegrationConfig): Promise<CachedToken> {
     const key = config.integrationId;
-
-    // Unsaved integrations (connection tests) are never cached.
-    if (!key) return this.login(config, auth);
+    if (!key) return this.login(config);
 
     const cached = this.tokens.get(key);
     if (cached && Date.now() < cached.expiresAt - EXPIRY_SKEW_MS) return cached;
@@ -134,20 +142,15 @@ export class TrackerAuthService {
 
     const promise = (async () => {
       let token: CachedToken | null = null;
-      if (
-        cached?.refreshToken &&
-        auth.type === AuthenticationType.LOGIN_REFRESH_TOKEN
-      ) {
-        token = await this.refresh(config, auth, cached.refreshToken).catch(
-          (err) => {
-            this.logger.warn(
-              `Token refresh failed for ${key}, logging in again: ${err.message}`,
-            );
-            return null;
-          },
-        );
+      if (cached?.refreshToken && this.authConfig(config).token?.refreshEndpoint) {
+        token = await this.refresh(config, cached.refreshToken).catch((err) => {
+          this.logger.warn(
+            `Token refresh failed for ${key}, logging in again: ${err.message}`,
+          );
+          return null;
+        });
       }
-      token ??= await this.login(config, auth);
+      token ??= await this.login(config);
       this.tokens.set(key, token);
       return token;
     })().finally(() => this.inFlight.delete(key));
@@ -156,22 +159,38 @@ export class TrackerAuthService {
     return promise;
   }
 
-  private async login(
-    config: TrackerIntegrationConfig,
-    auth: LoginTokenAuthentication | LoginRefreshTokenAuthentication,
-  ): Promise<CachedToken> {
+  private async login(config: TrackerIntegrationConfig): Promise<CachedToken> {
+    const auth = this.authConfig(config);
+    const creds = this.credentials(config);
+    if (!auth.endpoint) {
+      throw new Error('Provider has no login endpoint (authentication.endpoint)');
+    }
+
+    const method = auth.method ?? HttpMethod.POST;
+    const isGet = method === HttpMethod.GET;
+    const placement =
+      auth.credentialPlacement ??
+      (isGet ? CredentialPlacement.QUERY : CredentialPlacement.BODY);
+
     const payload = {
-      [auth.requestConfig.usernameField]: auth.credentials.username,
-      [auth.requestConfig.passwordField]: auth.credentials.password,
+      [auth.usernameField || 'username']: creds.username ?? '',
+      [auth.passwordField || 'password']: creds.password ?? '',
     };
 
     const response = await firstValueFrom(
       this.http.request({
         baseURL: config.baseUrl,
-        url: auth.url,
-        method: auth.method,
-        data: auth.method === 'POST' ? payload : undefined,
-        params: auth.method === 'GET' ? payload : undefined,
+        url: auth.endpoint,
+        method,
+        headers: this.stringify({
+          ...(auth.additionalHeaders ?? {}),
+          ...(placement === CredentialPlacement.HEADER ? payload : {}),
+        }),
+        params:
+          placement === CredentialPlacement.QUERY || (isGet && placement === CredentialPlacement.BODY)
+            ? payload
+            : undefined,
+        data: !isGet && placement === CredentialPlacement.BODY ? payload : undefined,
         timeout: 15000,
         maxRedirects: 0,
       }),
@@ -182,18 +201,15 @@ export class TrackerAuthService {
 
   private async refresh(
     config: TrackerIntegrationConfig,
-    auth: LoginRefreshTokenAuthentication,
     refreshToken: string,
   ): Promise<CachedToken> {
+    const auth = this.authConfig(config);
     const response = await firstValueFrom(
       this.http.request({
         baseURL: config.baseUrl,
-        url: auth.refreshConfig.url,
-        method: 'POST',
-        data: {
-          [auth.refreshConfig.refreshTokenField || 'refresh_token']:
-            refreshToken,
-        },
+        url: auth.token?.refreshEndpoint,
+        method: auth.token?.refreshMethod ?? HttpMethod.POST,
+        data: { refresh_token: refreshToken },
         timeout: 15000,
         maxRedirects: 0,
       }),
@@ -204,26 +220,20 @@ export class TrackerAuthService {
     return token;
   }
 
-  private readToken(
-    data: unknown,
-    auth: LoginTokenAuthentication | LoginRefreshTokenAuthentication,
-  ): CachedToken {
-    const accessToken = getPath(data, auth.tokenConfig.accessTokenPath);
+  private readToken(data: unknown, auth: AuthenticationConfig): CachedToken {
+    const path = auth.token?.responsePath || 'token';
+    const accessToken = getPath(data, path);
     if (typeof accessToken !== 'string' || !accessToken) {
-      throw new Error(
-        `Login response has no token at "${auth.tokenConfig.accessTokenPath}"`,
-      );
+      throw new Error(`Login response has no token at "${path}"`);
     }
 
-    const expiresIn = auth.tokenConfig.expiresInPath
-      ? Number(getPath(data, auth.tokenConfig.expiresInPath))
+    const expiresIn = auth.token?.expiresInPath
+      ? Number(getPath(data, auth.token.expiresInPath))
       : NaN;
 
-    const refreshToken =
-      auth.type === AuthenticationType.LOGIN_REFRESH_TOKEN
-        ? (getPath(data, auth.tokenConfig.refreshTokenPath) as
-            string | undefined)
-        : undefined;
+    const refreshToken = auth.token?.refreshTokenPath
+      ? (getPath(data, auth.token.refreshTokenPath) as string | undefined)
+      : undefined;
 
     return {
       accessToken,
@@ -234,5 +244,38 @@ export class TrackerAuthService {
           ? expiresIn * 1000
           : DEFAULT_TOKEN_TTL_MS),
     };
+  }
+
+  // ---- helpers -------------------------------------------------------------
+
+  private authConfig(config: TrackerIntegrationConfig): AuthenticationConfig {
+    return (config.authentication.config ?? {}) as AuthenticationConfig;
+  }
+
+  /** Runtime credentials are the flat decrypted map from CredentialCipherService. */
+  private credentials(config: TrackerIntegrationConfig): IntegrationCredentials {
+    return (config.authentication.credentials ?? {}) as IntegrationCredentials;
+  }
+
+  private place(
+    target: ResolvedAuthorization,
+    placement: CredentialPlacement,
+    values: Record<string, string>,
+  ) {
+    const bucket =
+      placement === CredentialPlacement.QUERY
+        ? target.params
+        : placement === CredentialPlacement.BODY
+          ? target.body
+          : target.headers;
+    Object.assign(bucket, values);
+  }
+
+  private stringify(values?: Record<string, unknown>): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(values ?? {})) {
+      if (v !== undefined && v !== null) out[k] = String(v);
+    }
+    return out;
   }
 }

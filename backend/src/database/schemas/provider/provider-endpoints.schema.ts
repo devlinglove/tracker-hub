@@ -9,6 +9,9 @@ export class ProviderEndpoints {
 
   @Prop({ type: ProviderEndpointConfigSchema })
   locations?: ProviderEndpointConfig;
+
+  @Prop({ type: ProviderEndpointConfigSchema })
+  history?: ProviderEndpointConfig;
 }
 
 export const ProviderEndpointsSchema = SchemaFactory.createForClass(ProviderEndpoints);

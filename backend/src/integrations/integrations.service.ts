@@ -12,23 +12,35 @@ import { AxiosError } from 'axios';
 import {
   IntegrationStatus,
   ProviderIntegration,
+  ProviderIntegrationDocument,
 } from '../database/schemas/provider-integration.schema';
-import { TrackerProvider } from '../database/schemas/tracker-provider.schema';
+import {
+  TrackerProvider,
+  TrackerProviderDocument,
+} from '../database/schemas/tracker-provider.schema';
 import { IntegrationSyncState } from '../database/schemas/integration-sync-state.schema';
 import { ProviderVehicle } from '../database/schemas/provider-vehicle.schema';
 import { LatestVehiclePosition } from '../database/schemas/latest-vehicle-position.schema';
 
-import { TrackerAdapterRegistry } from '../trackers/registry/tracker-adapter.registry';
 import { CredentialCipherService } from '../trackers/auth/credential-cipher.service';
-import { normalizeAuthentication } from '../trackers/auth/authentication.validator';
-import { TrackerIntegrationConfig } from '../common/interfaces/tracker-integration-config.interface';
+import { TrackerAuthService } from '../trackers/auth/tracker-auth.service';
+import { normalizeCredentials } from '../trackers/auth/authentication.validator';
+import {
+  buildIntegrationConfig,
+  cleanBaseUrl,
+} from '../trackers/build-integration-config';
+import { AuthenticationType } from '../common/enums/authentication-type.enum';
+import { IntegrationCredentials } from '../common/interfaces/authentication.interface';
 
 import { CreateIntegrationDto } from './dto/create-integration.dto';
 import { UpdateIntegrationDto } from './dto/update-integration.dto';
 import { TestConnectionDto } from './dto/test-connection.dto';
 
 const TEST_TIMEOUT_MS = 20_000;
-const PROVIDER_FIELDS = 'name code adapterKey';
+const DEFAULT_INTERVAL_SECONDS = 300;
+const PROVIDER_FIELDS = 'name code adapterKey baseUrl authentication.type';
+
+type ProviderForConfig = TrackerProvider & { _id: { toString(): string } };
 
 @Injectable()
 export class IntegrationsService {
@@ -50,39 +62,97 @@ export class IntegrationsService {
     @InjectModel(LatestVehiclePosition.name)
     private readonly latestPositionModel: Model<LatestVehiclePosition>,
 
-    private readonly adapterRegistry: TrackerAdapterRegistry,
     private readonly cipher: CredentialCipherService,
+    private readonly auth: TrackerAuthService,
   ) {}
 
   // ---- CREATE ----------------------------------------------------------------
 
+  /**
+   * Creates an integration for an existing provider (`providerId`), or a new
+   * provider and its integration in one go (`provider`). In the second case
+   * the provider is removed again if the integration can't be saved.
+   */
   async create(dto: CreateIntegrationDto) {
-    const provider = await this.getActiveProvider(dto.providerId);
+    this.assertOneProvider(dto);
+
+    if (dto.providerId) {
+      const provider = await this.getActiveProvider(dto.providerId);
+      return this.createForProvider(provider, dto);
+    }
+
+    const draft = dto.provider!;
+    // Check the integration half first so a bad request creates nothing.
+    normalizeCredentials(
+      this.resolveAuthType(draft, dto.authenticationType),
+      dto.credentials,
+    );
+
+    let provider: TrackerProviderDocument;
+    try {
+      provider = await this.providerModel.create(draft);
+    } catch (error) {
+      if ((error as { code?: number })?.code === 11000) {
+        throw new ConflictException(
+          `A provider with code "${draft.code.toUpperCase()}" already exists. Choose it as an existing provider instead.`,
+        );
+      }
+      throw error;
+    }
+
+    try {
+      return await this.createForProvider(provider, dto);
+    } catch (error) {
+      await this.providerModel.deleteOne({ _id: provider._id });
+      throw error;
+    }
+  }
+
+  private async createForProvider(
+    provider: TrackerProviderDocument,
+    dto: CreateIntegrationDto,
+  ) {
+    const name = dto.name.trim();
 
     const existing = await this.integrationModel.exists({
       providerId: provider._id,
-      name: dto.name.trim(),
+      name,
     });
     if (existing) {
       throw new ConflictException(
-        `${provider.name} already has an integration named "${dto.name}"`,
+        `${provider.name} already has an integration named "${name}"`,
       );
     }
 
-    const authentication = normalizeAuthentication(dto.authentication);
+    const authenticationType = this.resolveAuthType(
+      provider,
+      dto.authenticationType,
+    );
+    const credentials = normalizeCredentials(
+      authenticationType,
+      dto.credentials,
+    );
 
-    const integration = await this.integrationModel.create({
-      providerId: provider._id,
-      name: dto.name.trim(),
-      baseUrl: this.cleanBaseUrl(dto.baseUrl),
-      status: dto.status ?? IntegrationStatus.ACTIVE,
-      authentication: this.cipher.toStored(authentication),
-      settings: dto.settings ?? {},
-      polling: {
-        enabled: dto.pollingEnabled,
-        intervalSeconds: dto.pollingIntervalSeconds ?? 300,
-      },
-    });
+    let integration: ProviderIntegrationDocument;
+    try {
+      integration = await this.integrationModel.create({
+        providerId: provider._id,
+        name,
+        baseUrl: dto.baseUrl ? cleanBaseUrl(dto.baseUrl) : undefined,
+        authenticationType,
+        credentials: this.cipher.toStored(credentials),
+        polling: {
+          enabled: dto.polling?.enabled ?? true,
+          intervalSeconds:
+            dto.polling?.intervalSeconds ?? DEFAULT_INTERVAL_SECONDS,
+        },
+        ...(dto.timezone ? { timezone: dto.timezone } : {}),
+        status: dto.status ?? IntegrationStatus.ACTIVE,
+        metadata: dto.metadata,
+      });
+    } catch (error) {
+      throw this.duplicateNameError(error, provider.name, name);
+    }
 
     try {
       await this.ensureSyncState(integration._id);
@@ -102,6 +172,7 @@ export class IntegrationsService {
   async findAll() {
     const rows = await this.integrationModel
       .find()
+      .select('+credentials')
       .populate('providerId', PROVIDER_FIELDS)
       .sort({ createdAt: -1 })
       .lean()
@@ -113,6 +184,7 @@ export class IntegrationsService {
     this.assertObjectId(id);
     const integration = await this.integrationModel
       .findById(id)
+      .select('+credentials')
       .populate('providerId', PROVIDER_FIELDS)
       .lean()
       .exec();
@@ -152,43 +224,54 @@ export class IntegrationsService {
 
   async update(id: string, dto: UpdateIntegrationDto) {
     this.assertObjectId(id);
-    const integration = await this.integrationModel.findById(id);
+    const integration = await this.integrationModel
+      .findById(id)
+      .select('+credentials');
     if (!integration) throw new NotFoundException('Integration not found');
 
-    if (dto.providerId) {
-      const provider = await this.getActiveProvider(dto.providerId);
+    const authTouched =
+      dto.providerId !== undefined ||
+      dto.authenticationType !== undefined ||
+      dto.credentials !== undefined;
+
+    if (authTouched) {
+      const provider = await this.getActiveProvider(
+        dto.providerId ?? integration.providerId.toString(),
+      );
+      const type = this.resolveAuthType(provider, dto.authenticationType);
+      // Keep stored secrets the client left empty, unless the type changed.
+      const existing =
+        type === integration.authenticationType
+          ? this.cipher.toRuntime(integration.credentials)
+          : undefined;
+
       integration.providerId = provider._id;
+      integration.authenticationType = type;
+      integration.credentials = this.cipher.toStored(
+        normalizeCredentials(type, dto.credentials, existing),
+      );
+      integration.markModified('credentials');
     }
 
     if (dto.name !== undefined) integration.name = dto.name.trim();
     if (dto.baseUrl !== undefined)
-      integration.baseUrl = this.cleanBaseUrl(dto.baseUrl);
+      integration.baseUrl = dto.baseUrl ? cleanBaseUrl(dto.baseUrl) : undefined;
     if (dto.status !== undefined) integration.status = dto.status;
-    if (dto.settings !== undefined) integration.settings = dto.settings;
-
-    if (dto.authentication !== undefined) {
-      const current = this.cipher.toRuntime(integration.authentication);
-      const existingCredentials =
-        current.type === dto.authentication.type
-          ? (current as { credentials?: Record<string, string> }).credentials
-          : undefined;
-
-      const next = normalizeAuthentication(
-        dto.authentication,
-        existingCredentials,
-      );
-      integration.authentication = this.cipher.toStored(next);
-      integration.markModified('authentication');
+    if (dto.timezone !== undefined) integration.timezone = dto.timezone;
+    if (dto.metadata !== undefined) {
+      integration.metadata = dto.metadata;
+      integration.markModified('metadata');
     }
+    if (dto.polling?.enabled !== undefined)
+      integration.polling.enabled = dto.polling.enabled;
+    if (dto.polling?.intervalSeconds !== undefined)
+      integration.polling.intervalSeconds = dto.polling.intervalSeconds;
 
-    if (dto.pollingEnabled !== undefined)
-      integration.polling.enabled = dto.pollingEnabled;
-    if (dto.pollingIntervalSeconds !== undefined) {
-      integration.polling.intervalSeconds = dto.pollingIntervalSeconds;
+    try {
+      await integration.save();
+    } catch (error) {
+      throw this.duplicateNameError(error, 'This provider', integration.name);
     }
-    integration.markModified('polling');
-
-    await integration.save();
 
     if (
       integration.status === IntegrationStatus.ACTIVE &&
@@ -219,68 +302,66 @@ export class IntegrationsService {
   // ---- TEST CONNECTION -------------------------------------------------------
 
   /**
-   * Signs in with the given settings and fetches current locations once.
-   * Answers 200 with { ok: false, message } when the vendor call fails so
-   * the UI can show why; invalid input still answers 400.
+   * Checks only that the integration's authentication works; locations and
+   * vehicles are fetched by each provider's adapter during ingestion.
+   *  - Login endpoint configured: signs in, reads the token and lists what
+   *    the login response contained.
+   *  - API key / credentials sent on every request: there is no call that
+   *    checks them on their own, so the answer is ok with verified: false.
+   * Answers 200 with { ok: false, message } when the login fails so the UI
+   * can show why; invalid input still answers 400.
    */
   async testConnection(dto: TestConnectionDto) {
-    const provider = await this.getActiveProvider(dto.providerId);
+    this.assertOneProvider(dto);
+    // An unsaved provider is used as-is; nothing is written.
+    const provider: ProviderForConfig = dto.providerId
+      ? await this.getActiveProvider(dto.providerId)
+      : {
+          ...(dto.provider as unknown as TrackerProvider),
+          _id: 'unsaved-provider',
+        };
+    const type = this.resolveAuthType(provider, dto.authenticationType);
 
-    let existingCredentials: Record<string, string> | undefined;
+    let existing: IntegrationCredentials | undefined;
+    let savedBaseUrl: string | undefined;
     if (dto.integrationId) {
       const saved = await this.integrationModel
         .findById(dto.integrationId)
+        .select('+credentials')
         .lean();
-      if (saved && saved.authentication?.type === dto.authentication.type) {
-        existingCredentials = (
-          this.cipher.toRuntime(saved.authentication) as {
-            credentials?: Record<string, string>;
-          }
-        ).credentials;
+      savedBaseUrl = saved?.baseUrl;
+      if (saved && saved.authenticationType === type) {
+        existing = this.cipher.toRuntime(saved.credentials);
       }
     }
 
-    const authentication = normalizeAuthentication(
-      dto.authentication,
-      existingCredentials,
-    );
+    const credentials = normalizeCredentials(type, dto.credentials, existing);
 
-    let adapter: ReturnType<TrackerAdapterRegistry['getAdapter']>;
-    try {
-      adapter = this.adapterRegistry.getAdapter(provider.adapterKey);
-    } catch {
-      return {
-        ok: false,
-        stage: 'adapter',
-        message: `No adapter is registered for "${provider.adapterKey}". Add one in TrackersModule.`,
-      };
-    }
-
-    const config: TrackerIntegrationConfig = {
-      // No integrationId: connection tests never touch the token cache.
-      providerId: provider._id.toString(),
-      adapterKey: provider.adapterKey,
+    // No integrationId: connection tests never touch the token cache.
+    const config = buildIntegrationConfig(provider, {
+      integrationId: '555555555555',
       name: 'connection-test',
-      baseUrl: this.cleanBaseUrl(dto.baseUrl),
-      authentication,
-      settings: dto.settings ?? {},
-    };
+      baseUrl: dto.baseUrl || savedBaseUrl,
+      authenticationType: type,
+      credentials,
+    });
 
     const started = Date.now();
     try {
-      const locations = await this.withTimeout(
-        adapter.fetchCurrentLocations(config),
+      const auth = await this.withTimeout(
+        this.auth.verify(config),
         TEST_TIMEOUT_MS,
       );
       return {
         ok: true,
-        message: 'Connected',
-        recordsFetched: locations.length,
+        verified: auth.mode === 'login',
         latencyMs: Date.now() - started,
+        ...auth,
       };
     } catch (error) {
       return {
         ok: false,
+        verified: false,
         latencyMs: Date.now() - started,
         ...this.describeError(error),
       };
@@ -289,15 +370,39 @@ export class IntegrationsService {
 
   // ---- helpers ---------------------------------------------------------------
 
+  private assertOneProvider(dto: { providerId?: string; provider?: unknown }) {
+    if (Boolean(dto.providerId) === Boolean(dto.provider)) {
+      throw new BadRequestException(
+        'Send providerId (existing provider) or provider (new provider), not both',
+      );
+    }
+  }
+
   private async getActiveProvider(providerId: string) {
     this.assertObjectId(providerId, 'providerId');
     const provider = await this.providerModel.findOne({
       _id: providerId,
       isActive: true,
     });
+
+
     if (!provider)
       throw new NotFoundException('Active tracker provider not found');
     return provider;
+  }
+
+  /** An integration's auth type is its provider's; reject a mismatch. */
+  private resolveAuthType(
+    provider: { name: string; authentication?: { type?: AuthenticationType } },
+    requested?: AuthenticationType,
+  ): AuthenticationType {
+    const type = provider.authentication?.type ?? AuthenticationType.NONE;
+    if (requested && requested !== type) {
+      throw new BadRequestException(
+        `${provider.name} uses ${type} authentication, not ${requested}`,
+      );
+    }
+    return type;
   }
 
   private ensureSyncState(integrationId: Types.ObjectId) {
@@ -317,12 +422,19 @@ export class IntegrationsService {
     );
   }
 
+  /** Strips secrets; credentialsSet lists which credential fields are stored. */
   private toPublic(doc: Record<string, any>) {
-    return { ...doc, authentication: this.cipher.toPublic(doc.authentication) };
+    const { credentials, ...rest } = doc;
+    return { ...rest, credentialsSet: this.cipher.credentialKeys(credentials) };
   }
 
-  private cleanBaseUrl(url: string) {
-    return url.trim().replace(/\/+$/, '');
+  private duplicateNameError(error: unknown, owner: string, name: string) {
+    if ((error as { code?: number })?.code === 11000) {
+      return new ConflictException(
+        `${owner} already has an integration named "${name}"`,
+      );
+    }
+    return error;
   }
 
   private assertObjectId(id: string, field = 'id') {
@@ -348,31 +460,52 @@ export class IntegrationsService {
     stage: string;
     message: string;
     status?: number;
+    vendorMessage?: string;
   } {
     const axiosError = error as AxiosError;
     if (axiosError?.isAxiosError) {
       const status = axiosError.response?.status;
-      if (status === 401 || status === 403) {
+      const url =
+        `${axiosError.config?.method?.toUpperCase() ?? ''} ${axiosError.config?.url ?? ''}`.trim();
+      const vendorMessage = vendorText(axiosError.response?.data);
+      const said = vendorMessage ? `: ${vendorMessage}` : '';
+
+      if (!status) {
         return {
-          stage: 'auth',
-          status,
-          message: `Vendor rejected the credentials (HTTP ${status})`,
-        };
-      }
-      if (status) {
-        return {
-          stage: 'request',
-          status,
-          message: `Vendor answered HTTP ${status}`,
+          stage: 'network',
+          message: `Couldn't reach the login endpoint (${url}): ${axiosError.code ?? axiosError.message}`,
         };
       }
       return {
-        stage: 'network',
-        message: `Couldn't reach the vendor: ${axiosError.code ?? axiosError.message}`,
+        stage: 'auth',
+        status,
+        vendorMessage,
+        message:
+          status === 401 || status === 403
+            ? `Login rejected the credentials (HTTP ${status})${said}`
+            : status === 404 || status === 405
+              ? `Login endpoint ${url} answered HTTP ${status}${said}. Check the login path and method on the provider.`
+              : `Login failed with HTTP ${status}${said}`,
       };
     }
+
     const message = error instanceof Error ? error.message : 'Unknown error';
     this.logger.warn(`Connection test failed: ${message}`);
-    return { stage: 'response', message };
+    return { stage: 'auth', message };
   }
+}
+
+/** A short error text from a vendor response body, if there is one. */
+function vendorText(data: unknown): string | undefined {
+  if (data == null || data === '') return undefined;
+  if (typeof data === 'string') return data.slice(0, 200);
+  if (typeof data !== 'object') return undefined;
+  const body = data as Record<string, unknown>;
+  for (const key of ['message', 'error_description', 'error', 'msg', 'detail', 'title']) {
+    const v = body[key];
+    if (typeof v === 'string' && v) return v.slice(0, 200);
+    const nested = (v as { message?: unknown } | undefined)?.message;
+    if (typeof nested === 'string' && nested) return nested.slice(0, 200);
+  }
+  return undefined;
 }

@@ -34,7 +34,8 @@ import { getAuthType } from '../auth/authTypes';
 import { useDeleteIntegrationMutation, useGetIntegrationsQuery } from '../store/api';
 import { errorMessage } from '../utils/errors';
 
-const STATUS_COLOR = { active: 'success', error: 'error', paused: 'warning', inactive: 'default' };
+// Keys match IntegrationStatus in the backend schema.
+const STATUS_COLOR = { ACTIVE: 'success', ERROR: 'error', INACTIVE: 'default' };
 
 function syncText(polling) {
   if (!polling?.enabled) return 'Off';
@@ -145,9 +146,9 @@ export default function VendorRegistrationPage() {
                           <TableCell
                             sx={{ color: 'text.secondary', maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                           >
-                            {r.baseUrl}
+                            {r.baseUrl || vendor?.baseUrl || '—'}
                           </TableCell>
-                          <TableCell>{getAuthType(r.authentication?.type)?.label ?? r.authentication?.type ?? '—'}</TableCell>
+                          <TableCell>{getAuthType(r.authenticationType)?.label ?? r.authenticationType ?? '—'}</TableCell>
                           <TableCell>{syncText(r.polling)}</TableCell>
                           <TableCell>
                             <Chip

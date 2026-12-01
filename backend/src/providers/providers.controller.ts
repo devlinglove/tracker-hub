@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 
 import { ProvidersService } from './providers.service';
+import { TrackerAdapterRegistry } from '../trackers/registry/tracker-adapter.registry';
 
 import { CreateProviderDto } from './dto/create-provider.dto';
 import { UpdateProviderDto } from './dto/update-provider.dto';
@@ -18,6 +19,7 @@ export class ProvidersController {
 
   constructor(
     private readonly providersService: ProvidersService,
+    private readonly adapterRegistry: TrackerAdapterRegistry,
   ) {}
 
   @Post()
@@ -28,6 +30,12 @@ export class ProvidersController {
   @Get()
   findAll() {
     return this.providersService.findAll();
+  }
+
+  /** Adapter keys registered in TrackersModule, for provider.adapterKey. */
+  @Get('adapters')
+  adapters() {
+    return this.adapterRegistry.getRegisteredAdapters();
   }
 
   @Get(':id')

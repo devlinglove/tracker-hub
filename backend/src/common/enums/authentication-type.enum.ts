@@ -4,3 +4,4 @@ export enum AuthenticationType {
   APP_CREDENTIALS = 'APP_CREDENTIALS',
   API_KEY = 'API_KEY',
 }
+

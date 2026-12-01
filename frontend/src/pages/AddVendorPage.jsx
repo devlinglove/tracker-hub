@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Alert,
+  Autocomplete,
   Box,
   Button,
   Divider,
@@ -11,6 +12,8 @@ import {
   StepLabel,
   Stepper,
   TextField,
+  ToggleButton,
+  ToggleButtonGroup,
   Typography,
   useMediaQuery,
 } from '@mui/material';
@@ -21,26 +24,29 @@ import PageHeader from '../components/PageHeader';
 import StatsRow from '../components/StatsRow';
 import SummaryList from '../components/SummaryList';
 import ConnectionStatus from '../components/ConnectionStatus';
+import ConnectionSteps from '../components/ConnectionSteps';
 import AuthFields from '../auth/AuthFields';
 import RequestPreview from '../auth/RequestPreview';
+import { buildCredentials, getAuthType, providerAuthType, validateCredentials } from '../auth/authTypes';
+import ProviderFields from '../provider/ProviderFields';
 import {
-  authTypesForProvider,
-  buildAuthPayload,
-  getAuthType,
-  getPath,
-  initialAuth,
+  buildProviderPayload,
+  codeFromName,
+  initialProviderDraft,
   setPath,
-  validateAuth,
-} from '../auth/authTypes';
+  validateProviderDraft,
+} from '../provider/providerForm';
 import {
   useCreateIntegrationMutation,
+  useGetAdaptersQuery,
   useGetProvidersQuery,
   useTestConnectionMutation,
 } from '../store/api';
 import { errorMessage } from '../utils/errors';
 
-const STEPS = ['Vendor and connection', 'Authentication', 'Sync'];
-const MIN_INTERVAL = 10; // matches @Min(10) in CreateIntegrationDto
+const STEPS = ['Provider', 'Integration', 'Sync and save'];
+const MIN_INTERVAL = 30; // matches @Min(30) on polling.intervalSeconds
+const DEFAULT_TIMEZONE = 'Asia/Karachi'; // matches the schema default
 
 const SYNC_OPTIONS = [
   { value: '60', label: 'Every minute' },
@@ -51,6 +57,14 @@ const SYNC_OPTIONS = [
   { value: 'custom', label: 'Custom interval' },
   { value: 'off', label: 'Off (don’t sync)' },
 ];
+
+const TIMEZONES = (() => {
+  try {
+    return Intl.supportedValuesOf('timeZone');
+  } catch {
+    return [DEFAULT_TIMEZONE, 'UTC'];
+  }
+})();
 
 const grid3 = { display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', lg: 'repeat(3, 1fr)' } };
 
@@ -63,67 +77,75 @@ function isHttpUrl(value) {
   }
 }
 
+const cleanUrl = (url) => url.trim().replace(/\/+$/, '');
+
+/** Errors for step 2 are prefixed so they can't collide with provider field paths. */
+const CRED = 'cred.';
+const INT = 'int.';
+
 export default function AddVendorPage() {
   const navigate = useNavigate();
   const compact = useMediaQuery((t) => t.breakpoints.down('sm'));
 
   const { data: providers = [], isLoading: providersLoading, error: providersError } = useGetProvidersQuery();
+  const { data: adapters = [] } = useGetAdaptersQuery();
   const [createIntegration, { isLoading: saving, error: saveError }] = useCreateIntegrationMutation();
   const [testConnection] = useTestConnectionMutation();
 
   const [step, setStep] = useState(0);
-  const [form, setForm] = useState({ providerId: '', name: '', baseUrl: '', sync: '300', customSeconds: 120 });
-  const [auth, setAuth] = useState(null);
+  const [mode, setMode] = useState('new'); // 'new' | 'existing'
+  const [draft, setDraft] = useState(initialProviderDraft);
+  const [providerId, setProviderId] = useState('');
+  const [form, setForm] = useState({ name: '', baseUrl: '', sync: '300', customSeconds: 120, timezone: DEFAULT_TIMEZONE });
+  const [credentials, setCredentials] = useState({});
   const [errors, setErrors] = useState({});
   const [test, setTest] = useState({ state: 'idle', message: '' });
 
-  const provider = providers.find((p) => p._id === form.providerId);
-  const availableAuthTypes = useMemo(() => authTypesForProvider(provider), [provider]);
-  const authDef = getAuthType(auth?.type);
+  const existingProvider = providers.find((p) => p._id === providerId);
+  const draftPayload = useMemo(() => buildProviderPayload(draft), [draft]);
+  // The provider this integration will use, saved or not. Same shape either way.
+  const provider = mode === 'new' ? draftPayload : existingProvider;
+
+  const authType = providerAuthType(provider);
+  const authDef = getAuthType(authType);
+  const effectiveBaseUrl = form.baseUrl.trim() || provider?.baseUrl || '';
+
+  // Credentials for a different auth type don't carry over.
+  const lastAuthType = useRef(authType);
+  useEffect(() => {
+    if (lastAuthType.current !== authType) setCredentials({});
+    lastAuthType.current = authType;
+  }, [authType]);
 
   // A test result only applies to the exact settings it was run with.
-  const fingerprint = JSON.stringify([form.providerId, form.baseUrl.trim(), auth]);
+  const fingerprint = JSON.stringify([mode, mode === 'new' ? draftPayload : providerId, form.baseUrl.trim(), credentials]);
   useEffect(() => {
     setTest((t) => (t.state === 'idle' ? t : { state: 'idle', message: '' }));
   }, [fingerprint]);
 
   // ---- field handlers ------------------------------------------------------
 
+  const clearError = (key) => setErrors((e) => (e[key] ? { ...e, [key]: undefined } : e));
+
+  const setDraftField = (path, value) => {
+    setDraft((d) => {
+      let next = setPath(d, path, value);
+      if (path === 'code') next.codeEdited = value.trim() !== '';
+      if (path === 'name' && !d.codeEdited) next = { ...next, code: codeFromName(value) };
+      return next;
+    });
+    clearError(path);
+    if (path === 'name') clearError('code');
+  };
+
   const setField = (key, value) => {
     setForm((f) => ({ ...f, [key]: value }));
-    setErrors((e) => ({ ...e, [key]: undefined }));
+    clearError(INT + key);
   };
 
-  const selectProvider = (providerId) => {
-    const p = providers.find((x) => x._id === providerId);
-    setForm((f) => ({ ...f, providerId, baseUrl: f.baseUrl || p?.defaultBaseUrl || '' }));
-    setErrors((e) => ({ ...e, providerId: undefined }));
-
-    const allowed = authTypesForProvider(p).map((t) => t.value);
-    if (p?.defaultAuthType && allowed.includes(p.defaultAuthType)) {
-      setAuth(initialAuth(p.defaultAuthType, p.authDefaults));
-    } else if (auth && !allowed.includes(auth.type)) {
-      setAuth(null);
-    }
-  };
-
-  const selectAuthType = (type) => {
-    if (auth?.type === type) return;
-    let next = initialAuth(type, provider?.defaultAuthType === type ? provider.authDefaults : undefined);
-    // Keep anything already typed into a field the new type also has.
-    if (auth) {
-      getAuthType(type).fields.forEach((f) => {
-        const prev = getPath(auth, f.path);
-        if (prev !== undefined && prev !== '') next = setPath(next, f.path, prev);
-      });
-    }
-    setAuth(next);
-    setErrors({});
-  };
-
-  const setAuthField = (path, value) => {
-    setAuth((a) => setPath(a, path, value));
-    setErrors((e) => ({ ...e, [path]: undefined }));
+  const setCredential = (key, value) => {
+    setCredentials((c) => ({ ...c, [key]: value }));
+    clearError(CRED + key);
   };
 
   // ---- validation ----------------------------------------------------------
@@ -131,18 +153,26 @@ export default function AddVendorPage() {
   const stepErrors = (s) => {
     const e = {};
     if (s === 0) {
-      if (!form.providerId) e.providerId = 'Choose the tracker vendor';
-      if (!form.name.trim()) e.name = 'Give this integration a name';
-      if (!form.baseUrl.trim()) e.baseUrl = 'Enter the vendor API base URL';
-      else if (!isHttpUrl(form.baseUrl.trim())) e.baseUrl = 'Use a full URL starting with https:// or http://';
+      if (mode === 'existing') {
+        if (!providerId) e.providerId = 'Choose a provider';
+      } else {
+        Object.assign(e, validateProviderDraft(draft));
+        const clash = providers.find((p) => p.code === draft.code.trim().toUpperCase());
+        if (!e.code && clash) e.code = `${clash.name} already uses this code. Choose “Existing provider” to add an integration to it`;
+      }
     }
     if (s === 1) {
-      if (!auth) e.authType = 'Choose how this integration signs in';
-      else Object.assign(e, validateAuth(auth));
+      if (!form.name.trim()) e[`${INT}name`] = 'Give this integration a name';
+      if (form.baseUrl.trim() && !isHttpUrl(form.baseUrl.trim()))
+        e[`${INT}baseUrl`] = 'Use a full URL starting with https:// or http://';
+      Object.entries(validateCredentials(authType, credentials)).forEach(([k, v]) => (e[CRED + k] = v));
     }
-    if (s === 2 && form.sync === 'custom') {
-      const n = Number(form.customSeconds);
-      if (!Number.isFinite(n) || n < MIN_INTERVAL) e.customSeconds = `Use ${MIN_INTERVAL} seconds or more`;
+    if (s === 2) {
+      if (form.sync === 'custom') {
+        const n = Number(form.customSeconds);
+        if (!Number.isFinite(n) || n < MIN_INTERVAL) e[`${INT}customSeconds`] = `Use ${MIN_INTERVAL} seconds or more`;
+      }
+      if (!form.timezone) e[`${INT}timezone`] = 'Choose a timezone';
     }
     return e;
   };
@@ -153,7 +183,24 @@ export default function AddVendorPage() {
     return Object.keys(e).length === 0;
   };
 
+  const credentialErrors = Object.fromEntries(
+    Object.entries(errors)
+      .filter(([k, v]) => k.startsWith(CRED) && v)
+      .map(([k, v]) => [k.slice(CRED.length), v]),
+  );
+
   // ---- actions -------------------------------------------------------------
+
+  /** Provider reference + connection fields shared by test and save. */
+  const connectionFields = () => {
+    const creds = buildCredentials(authType, credentials);
+    return {
+      ...(mode === 'new' ? { provider: draftPayload } : { providerId }),
+      ...(form.baseUrl.trim() ? { baseUrl: cleanUrl(form.baseUrl) } : {}),
+      authenticationType: authType,
+      ...(creds ? { credentials: creds } : {}),
+    };
+  };
 
   const runTest = async () => {
     if (!validateStep(0)) return setStep(0);
@@ -161,15 +208,15 @@ export default function AddVendorPage() {
 
     setTest({ state: 'testing', message: '' });
     try {
-      const result = await testConnection({
-        providerId: form.providerId,
-        baseUrl: form.baseUrl.trim(),
-        authentication: buildAuthPayload(auth),
-      }).unwrap();
+      const result = await testConnection(connectionFields()).unwrap();
       setTest(
         result.ok
-          ? { state: 'ok', message: `Connected, ${result.recordsFetched} vehicle${result.recordsFetched === 1 ? '' : 's'}` }
-          : { state: 'failed', message: result.message || 'Connection failed' },
+          ? {
+              state: 'ok',
+              message: result.verified ? 'Authentication works' : result.message || 'Nothing to verify',
+              result,
+            }
+          : { state: 'failed', message: result.message || 'Connection failed', result },
       );
     } catch (err) {
       setTest({ state: 'failed', message: errorMessage(err) });
@@ -180,16 +227,14 @@ export default function AddVendorPage() {
     for (const s of [0, 1, 2]) {
       if (!validateStep(s)) return setStep(s);
     }
-    const pollingEnabled = form.sync !== 'off';
-    const interval = form.sync === 'custom' ? Number(form.customSeconds) : Number(form.sync);
+    const enabled = form.sync !== 'off';
+    const intervalSeconds = form.sync === 'custom' ? Number(form.customSeconds) : Number(form.sync);
 
     const payload = {
-      providerId: form.providerId,
+      ...connectionFields(),
       name: form.name.trim(),
-      baseUrl: form.baseUrl.trim().replace(/\/$/, ''),
-      authentication: buildAuthPayload(auth),
-      pollingEnabled,
-      ...(pollingEnabled ? { pollingIntervalSeconds: interval } : {}),
+      polling: enabled ? { enabled, intervalSeconds } : { enabled },
+      timezone: form.timezone,
     };
 
     try {
@@ -207,6 +252,13 @@ export default function AddVendorPage() {
         ? `Every ${form.customSeconds} seconds`
         : SYNC_OPTIONS.find((o) => o.value === form.sync)?.label;
 
+  const intField = (key, helper) => ({
+    value: form[key],
+    onChange: (e) => setField(key, e.target.value),
+    error: Boolean(errors[INT + key]),
+    helperText: errors[INT + key] || helper,
+  });
+
   // ---- render --------------------------------------------------------------
 
   return (
@@ -217,10 +269,10 @@ export default function AddVendorPage() {
       <Paper variant="outlined" sx={{ mx: 1, borderRadius: 2 }}>
         <Box sx={{ px: 2, pt: 1.5, pb: 1 }}>
           <Typography variant="h2" component="h2">
-            Add Vendor
+            Add integration
           </Typography>
           <Typography variant="caption" color="text.secondary">
-            Connect a vendor tracker API
+            Connect a tracker provider account
           </Typography>
         </Box>
         <Divider sx={{ mx: 2 }} />
@@ -235,52 +287,74 @@ export default function AddVendorPage() {
           </Stepper>
 
           {step === 0 && (
-            <Box sx={{ display: 'grid', gap: 2 }}>
-              {providersError && <Alert severity="error">Couldn’t load vendors. {errorMessage(providersError)}</Alert>}
-              {!providersLoading && !providersError && providers.length === 0 && (
-                <Alert severity="info">No vendors exist yet. Create one with POST /api/providers, then reload.</Alert>
+            <Box sx={{ display: 'grid', gap: 2.5 }}>
+              <ToggleButtonGroup
+                exclusive
+                size="small"
+                color="primary"
+                value={mode}
+                onChange={(_, v) => {
+                  if (!v) return;
+                  setMode(v);
+                  setErrors({});
+                }}
+                aria-label="Provider"
+                sx={{ justifySelf: 'start' }}
+              >
+                <ToggleButton value="new">New provider</ToggleButton>
+                <ToggleButton value="existing" disabled={providers.length === 0 && !providersLoading}>
+                  Existing provider
+                </ToggleButton>
+              </ToggleButtonGroup>
+
+              {providersError && <Alert severity="error">Couldn’t load providers. {errorMessage(providersError)}</Alert>}
+
+              {mode === 'new' ? (
+                <ProviderFields draft={draft} errors={errors} onChange={setDraftField} adapters={adapters} />
+              ) : (
+                <Box sx={{ display: 'grid', gap: 2 }}>
+                  <Box sx={grid3}>
+                    <TextField
+                      select
+                      label="Provider"
+                      required
+                      value={providerId}
+                      onChange={(e) => {
+                        setProviderId(e.target.value);
+                        clearError('providerId');
+                      }}
+                      error={Boolean(errors.providerId)}
+                      helperText={errors.providerId || 'Add another account to a provider you already set up'}
+                      disabled={providersLoading}
+                    >
+                      {providers.map((p) => (
+                        <MenuItem key={p._id} value={p._id} disabled={!p.isActive}>
+                          {p.name}
+                          <Typography component="span" variant="caption" color="text.secondary" sx={{ ml: 1 }}>
+                            {p.code}
+                            {!p.isActive && ' · inactive'}
+                          </Typography>
+                        </MenuItem>
+                      ))}
+                    </TextField>
+                  </Box>
+                  {existingProvider && (
+                    <SummaryList
+                      items={[
+                        ['Base URL', existingProvider.baseUrl || '—'],
+                        ['Authentication', getAuthType(providerAuthType(existingProvider))?.label ?? '—'],
+                        ['Adapter', existingProvider.adapterKey || '—'],
+                        [
+                          'Locations endpoint',
+                          existingProvider.endpoints?.locations
+                            ? `${existingProvider.endpoints.locations.method} ${existingProvider.endpoints.locations.path}`
+                            : '—',
+                        ],
+                      ]}
+                    />
+                  )}
+                </Box>
               )}
-              <Box sx={grid3}>
-                <TextField
-                  select
-                  label="Vendor"
-                  required
-                  value={form.providerId}
-                  onChange={(e) => selectProvider(e.target.value)}
-                  error={Boolean(errors.providerId)}
-                  helperText={errors.providerId}
-                  disabled={providersLoading}
-                >
-                  {providers.map((p) => (
-                    <MenuItem key={p._id} value={p._id} disabled={!p.isActive}>
-                      {p.name}
-                      {!p.isActive && (
-                        <Typography component="span" variant="caption" color="text.secondary" sx={{ ml: 1 }}>
-                          inactive
-                        </Typography>
-                      )}
-                    </MenuItem>
-                  ))}
-                </TextField>
-                <TextField
-                  label="API Base URL"
-                  required
-                  placeholder="https://api.vendor.com/v1"
-                  value={form.baseUrl}
-                  onChange={(e) => setField('baseUrl', e.target.value)}
-                  error={Boolean(errors.baseUrl)}
-                  helperText={errors.baseUrl}
-                  inputMode="url"
-                />
-                <TextField
-                  label="Integration name"
-                  required
-                  value={form.name}
-                  onChange={(e) => setField('name', e.target.value)}
-                  error={Boolean(errors.name)}
-                  helperText={errors.name || 'Unique per vendor, e.g. Lahore depot fleet'}
-                />
-              </Box>
             </Box>
           )}
 
@@ -288,40 +362,45 @@ export default function AddVendorPage() {
             <Box sx={{ display: 'grid', gap: 2 }}>
               <Box sx={grid3}>
                 <TextField
-                  select
-                  label="Authentication type"
+                  label="Integration name"
                   required
-                  value={auth?.type ?? ''}
-                  onChange={(e) => selectAuthType(e.target.value)}
-                  error={Boolean(errors.authType)}
-                  helperText={errors.authType || authDef?.summary}
-                >
-                  {availableAuthTypes.map((t) => (
-                    <MenuItem key={t.value} value={t.value}>
-                      {t.label}
-                    </MenuItem>
-                  ))}
-                </TextField>
+                  {...intField('name', `Unique per provider, e.g. Lahore depot fleet`)}
+                />
+                <TextField
+                  label="API Base URL override"
+                  placeholder={provider?.baseUrl || 'https://api.provider.com'}
+                  inputMode="url"
+                  {...intField('baseUrl', provider?.baseUrl ? `Leave empty to use ${provider.baseUrl}` : 'Leave empty to use the provider’s URL')}
+                />
               </Box>
 
-              {auth && <AuthFields auth={auth} errors={errors} onFieldChange={setAuthField} />}
+              <Box>
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontWeight: 600 }}>
+                  Authentication
+                </Typography>
+                <Typography variant="body2">{authDef?.label ?? authType}</Typography>
+                <Typography variant="caption" color="text.secondary">
+                  Set by {provider?.name || 'the provider'}. Enter this account’s credentials.
+                </Typography>
+              </Box>
 
-              {auth && (
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-                  <Button
-                    variant="outlined"
-                    startIcon={<LinkIcon />}
-                    onClick={runTest}
-                    disabled={test.state === 'testing'}
-                    sx={{ minHeight: 36 }}
-                  >
-                    Test connection
-                  </Button>
-                  <ConnectionStatus state={test.state} message={test.message} />
-                </Box>
-              )}
+              <AuthFields type={authType} credentials={credentials} errors={credentialErrors} onFieldChange={setCredential} />
 
-              {auth && <RequestPreview auth={auth} baseUrl={form.baseUrl} />}
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
+                <Button
+                  variant="outlined"
+                  startIcon={<LinkIcon />}
+                  onClick={runTest}
+                  disabled={test.state === 'testing'}
+                  sx={{ minHeight: 36 }}
+                >
+                  Test connection
+                </Button>
+                <ConnectionStatus state={test.state} message={test.message} />
+              </Box>
+              {test.state !== 'testing' && <ConnectionSteps result={test.result} />}
+
+              <RequestPreview provider={provider} credentials={credentials} baseUrl={effectiveBaseUrl} />
             </Box>
           )}
 
@@ -339,13 +418,25 @@ export default function AddVendorPage() {
                   <TextField
                     label="Seconds between syncs"
                     type="number"
-                    value={form.customSeconds}
-                    onChange={(e) => setField('customSeconds', e.target.value)}
-                    error={Boolean(errors.customSeconds)}
-                    helperText={errors.customSeconds || `Minimum ${MIN_INTERVAL} seconds`}
+                    {...intField('customSeconds', `Minimum ${MIN_INTERVAL} seconds`)}
                     slotProps={{ htmlInput: { min: MIN_INTERVAL, step: 10 } }}
                   />
                 )}
+                <Autocomplete
+                  options={TIMEZONES}
+                  value={form.timezone}
+                  onChange={(_, value) => setField('timezone', value ?? '')}
+                  disableClearable
+                  renderInput={(params) => (
+                    <TextField
+                      {...params}
+                      label="Timezone"
+                      required
+                      error={Boolean(errors[`${INT}timezone`])}
+                      helperText={errors[`${INT}timezone`] || 'Used to read provider timestamps'}
+                    />
+                  )}
+                />
               </Box>
 
               <Box>
@@ -354,19 +445,21 @@ export default function AddVendorPage() {
                 </Typography>
                 <SummaryList
                   items={[
-                    ['Vendor', provider?.name || '—'],
+                    [
+                      'Provider',
+                      provider ? `${provider.name} (${mode === 'new' ? 'new, created on save' : 'existing'})` : '—',
+                    ],
                     ['Integration name', form.name || '—'],
-                    ['API Base URL', form.baseUrl || '—'],
+                    ['API Base URL', form.baseUrl.trim() ? cleanUrl(form.baseUrl) : `${provider?.baseUrl || '—'} (provider default)`],
                     ['Authentication', authDef?.label || '—'],
                     ['Connection test', test.state === 'ok' ? test.message : 'Not run for these settings'],
                     ['Sync', syncLabel],
+                    ['Timezone', form.timezone],
                   ]}
                 />
               </Box>
 
-              {saveError && (
-                <Alert severity="error">Integration wasn’t saved. {errorMessage(saveError)}</Alert>
-              )}
+              {saveError && <Alert severity="error">Integration wasn’t saved. {errorMessage(saveError)}</Alert>}
             </Box>
           )}
         </Box>
@@ -387,7 +480,7 @@ export default function AddVendorPage() {
             </Button>
           ) : (
             <Button variant="contained" onClick={submit} disabled={saving}>
-              {saving ? 'Saving…' : 'Save integration'}
+              {saving ? 'Saving…' : mode === 'new' ? 'Save provider and integration' : 'Save integration'}
             </Button>
           )}
         </Box>

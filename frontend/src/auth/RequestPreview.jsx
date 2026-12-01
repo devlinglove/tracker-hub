@@ -1,12 +1,11 @@
 import { Box, Typography } from '@mui/material';
-import { getAuthType } from './authTypes';
+import { previewLines } from './authTypes';
 
-/** Shows what the vendor will receive, with secrets masked. */
-export default function RequestPreview({ auth, baseUrl }) {
-  const def = getAuthType(auth?.type);
-  const base = (baseUrl || 'https://vendor.example').replace(/\/$/, '');
-  const lines = def ? def.preview(auth).map((l) => l.replaceAll('{baseUrl}', base)) : [];
-  if (!lines.length) return null;
+/** Shows what the backend will send to the vendor, built from the provider's config. Secrets masked. */
+export default function RequestPreview({ provider, credentials, baseUrl }) {
+  if (!provider) return null;
+  const base = (baseUrl || provider.baseUrl || 'https://vendor.example').replace(/\/+$/, '');
+  const lines = previewLines(provider, credentials).map((l) => l.replaceAll('{baseUrl}', base));
 
   return (
     <Box sx={{ border: '1px dashed', borderColor: 'divider', borderRadius: 1, p: 1.5, bgcolor: 'action.hover' }}>
@@ -32,7 +31,7 @@ export default function RequestPreview({ auth, baseUrl }) {
             sx={{
               display: 'block',
               minHeight: '1.7em',
-              color: /^(GET |\(|→)/.test(l) ? 'text.secondary' : 'primary.main',
+              color: /^(GET |POST |PUT |PATCH |→)/.test(l) ? 'text.secondary' : 'primary.main',
             }}
           >
             {l}

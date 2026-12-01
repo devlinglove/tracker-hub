@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Schema as MongooseSchema } from 'mongoose';
+import { TokenConfig, TokenConfigSchema } from './token-config.schema';
 
 
 export enum AuthenticationType {

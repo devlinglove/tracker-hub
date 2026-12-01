@@ -1,12 +1,13 @@
 import { Module } from '@nestjs/common';
 
 import { DatabaseModule } from '../database/database.module';
+import { TrackersModule } from '../trackers/trackers.module';
 
 import { ProvidersController } from './providers.controller';
 import { ProvidersService } from './providers.service';
 
 @Module({
-  imports: [DatabaseModule],
+  imports: [DatabaseModule, TrackersModule],
 
   controllers: [ProvidersController],
 

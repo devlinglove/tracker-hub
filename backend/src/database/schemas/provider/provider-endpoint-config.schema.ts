@@ -17,7 +17,6 @@ export class ProviderEndpointConfig {
 
   @Prop({ default: true })
   authRequired: boolean;
-e
   @Prop({ type: EndpointRequestConfigSchema })
   request?: EndpointRequestConfig;
 

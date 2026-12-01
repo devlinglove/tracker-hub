@@ -1,6 +1,7 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Types, Schema as MongooseSchema } from 'mongoose';
 import { AuthenticationType } from 'src/common/enums/authentication-type.enum';
+import type { StoredCredentials } from 'src/common/interfaces/authentication.interface';
 
 // export type ProviderIntegrationDocument =
 //   HydratedDocument<ProviderIntegration>;
@@ -118,7 +119,7 @@ export class ProviderIntegration {
     ref: 'TrackerProvider',
     required: true,
   })
-  providerId: MongooseSchema.Types.ObjectId;
+  providerId: Types.ObjectId;
 
   @Prop({ required: true, trim: true })
   name: string;
@@ -127,19 +128,21 @@ export class ProviderIntegration {
   @Prop({ trim: true })
   baseUrl?: string;
 
-  // Credentials are encrypted before saving
+  // Must match the provider's authentication.type
   @Prop({
     required: true,
     enum: AuthenticationType,
   })
   authenticationType: AuthenticationType;
 
+  // Secret values only, e.g. { username, password }. Stored as an
+  // 'enc:v1:...' string by CredentialCipherService (a plain object when
+  // CREDENTIAL_ENCRYPTION_KEY is unset). Not required: NONE has no secrets.
   @Prop({
     type: MongooseSchema.Types.Mixed,
-    required: true,
     select: false,
   })
-  credentials: Record<string, any>;
+  credentials?: StoredCredentials;
 
   @Prop({
     type: IntegrationPollingConfigSchema,
@@ -169,13 +172,12 @@ export class ProviderIntegration {
   metadata?: Record<string, any>;
 }
 
-export const ProviderIntegrationSchema =
-  SchemaFactory.createForClass(ProviderIntegration);
+export const ProviderIntegrationSchema = SchemaFactory.createForClass(ProviderIntegration);
 
-ProviderIntegrationSchema.index({
-  companyId: 1,
-  providerId: 1,
-});
+ProviderIntegrationSchema.index(
+  { providerId: 1, name: 1 },
+  { unique: true },
+);
 
 ProviderIntegrationSchema.index({
   status: 1,

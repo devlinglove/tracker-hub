@@ -39,8 +39,6 @@ export class IntegrationSyncState {
     @Prop({ type: Object, default: {} })
     metadata: Record<string, unknown>;
 
-
-
     @Prop({ default: Date.now, index: true })
     nextRunAt: Date;
 
@@ -56,12 +54,9 @@ export class IntegrationSyncState {
     @Prop()
     lastJobId?: string;
 
-
-
 }
 
-export const IntegrationSyncStateSchema =
-    SchemaFactory.createForClass(IntegrationSyncState);
+export const IntegrationSyncStateSchema = SchemaFactory.createForClass(IntegrationSyncState);
 
 
 IntegrationSyncStateSchema.index({

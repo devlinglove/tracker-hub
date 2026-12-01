@@ -21,9 +21,16 @@ export class IntegrationLog {
   @Prop({
     type: MongooseSchema.Types.ObjectId,
     ref: 'TrackerProvider',
-    required: true,
   })
-  providerId: Types.ObjectId;
+  providerId?: Types.ObjectId;
+
+  /** Which job produced this log: location polling or vehicle sync. */
+  @Prop({
+    enum: ['locations', 'vehicles'],
+    required: true,
+    index: true,
+  })
+  jobType: string;
 
   @Prop({ required: true })
   startedAt: Date;
@@ -32,7 +39,7 @@ export class IntegrationLog {
   completedAt?: Date;
 
   @Prop({
-    enum: ['success', 'failed', 'partial'],
+    enum: ['success', 'failed', 'partial', 'skipped'],
     required: true,
   })
   status: string;
@@ -57,6 +64,10 @@ export class IntegrationLog {
 
   @Prop()
   errorMessage?: string;
+
+  /** Extra run details, e.g. the history window (from/to). */
+  @Prop({ type: MongooseSchema.Types.Mixed })
+  metadata?: Record<string, unknown>;
 }
 
 export const IntegrationLogSchema =

@@ -11,6 +11,7 @@ import { Logger } from '@nestjs/common';
 import {
   INGESTION_QUEUE,
   INGESTION_DEFAULTS,
+  INGESTION_JOB,
 } from '../constants/ingestion.constants';
 
 import { IngestionJob } from '../interfaces/ingestion-job.interface';
@@ -62,6 +63,13 @@ export class IngestionProcessor extends WorkerHost {
 
     const { integrationId } = job.data;
 
+    // Vehicle sync (every 30 minutes)
+    if (job.name === INGESTION_JOB.SYNC_VEHICLES) {
+      this.logger.log(`Syncing vehicles: ${integrationId}`);
+      const result = await this.ingestionService.syncVehicles(integrationId);
+      return { integrationId, ...result, status: 'success' };
+    }
+
     this.logger.log(
       `Processing integration: ${integrationId}`,
     );
@@ -99,6 +107,14 @@ export class IngestionProcessor extends WorkerHost {
     }
 
     const integrationId = job.data.integrationId;
+
+    // Vehicle sync failures don't touch the locations sync state.
+    if (job.name === INGESTION_JOB.SYNC_VEHICLES) {
+      this.logger.error(
+        `Vehicle sync failed: ${integrationId}. Attempt ${job.attemptsMade}. ${error.message}`,
+      );
+      return;
+    }
 
     const maxAttempts =
       job.opts.attempts ??

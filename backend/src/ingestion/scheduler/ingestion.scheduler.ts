@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 
 import { InjectModel } from '@nestjs/mongoose';
@@ -18,7 +18,7 @@ import {
 import { IngestionQueue } from '../queue/ingestion.queue';
 
 @Injectable()
-export class IngestionScheduler {
+export class IngestionScheduler implements OnApplicationBootstrap {
 
   private readonly logger = new Logger(
     IngestionScheduler.name,
@@ -40,15 +40,42 @@ export class IngestionScheduler {
 
   ) {}
 
-  @Cron(CronExpression.EVERY_10_SECONDS)
+  /** Sync vehicles once on startup so locations don't wait 30 minutes. */
+  onApplicationBootstrap() {
+    void this.scheduleVehicleSync();
+  }
+
+  @Cron(CronExpression.EVERY_30_MINUTES)
+  async scheduleVehicleSync() {
+    const integrations = await this.integrationModel
+      .find({ status: IntegrationStatus.ACTIVE, 'polling.enabled': true })
+      .select('_id')
+      .lean()
+      .exec();
+
+    const slot = Math.floor(Date.now() / (30 * 60 * 1000));
+
+    for (const integration of integrations) {
+      const integrationId = integration._id.toString();
+      try {
+        await this.ingestionQueue.addVehiclesJob(integrationId, `vehicles-${integrationId}-${slot}`);
+      } catch (error) {
+        this.logger.error(
+          `Failed to enqueue vehicle sync ${integrationId}`,
+          (error as Error).stack,
+        );
+      }
+    }
+
+    this.logger.log(`Vehicle sync queued for ${integrations.length} integrations`);
+  }
+
+  @Cron(CronExpression.EVERY_MINUTE)
   async scheduleDueIntegrations() {
-
     const now = new Date();
-
     const dueStates = await this.syncStateModel
       .find({
         nextRunAt: { $lte: now },
-
         $or: [
           { leaseUntil: null },
           { leaseUntil: { $exists: false } },
@@ -61,16 +88,11 @@ export class IngestionScheduler {
       .exec();
 
     for (const state of dueStates) {
-
-      await this.scheduleIntegration(
-        state.integrationId.toString(),
-      );
+      await this.scheduleIntegration(state.integrationId.toString());
     }
   }
 
-  private async scheduleIntegration(
-    integrationId: string,
-  ) {
+  private async scheduleIntegration(integrationId: string) {
 
     const now = new Date();
 
@@ -87,17 +109,10 @@ export class IngestionScheduler {
       return;
     }
 
-    const intervalSeconds =
-      integration.polling?.intervalSeconds ?? 300;
+    const intervalSeconds = integration.polling.intervalSeconds ?? 300;
 
-    if (
-      !Number.isFinite(intervalSeconds) ||
-      intervalSeconds < 10
-    ) {
-      this.logger.warn(
-        `Invalid polling interval: ${integrationId}`,
-      );
-
+    if (!Number.isFinite(intervalSeconds) || intervalSeconds < 10) {
+      this.logger.warn(`Invalid polling interval: ${integrationId}`);
       return;
     }
 
@@ -140,11 +155,7 @@ export class IngestionScheduler {
       return;
     }
 
-    const jobId = [
-      'integration',
-      integrationId,
-      now.getTime(),
-    ].join('-');
+    const jobId = ['integration', integrationId, now.getTime()].join('-');
 
     try {
 
@@ -159,7 +170,6 @@ export class IngestionScheduler {
 
     } catch (error) {
 
-      // Release the claim if queue insertion fails.
       await this.syncStateModel.updateOne(
         {
           _id: claimed._id,

@@ -79,13 +79,22 @@ export class LocationPersistenceService {
       },
     }));
 
-    await this.positionModel.bulkWrite(
+    const historyResult = await this.positionModel.bulkWrite(
       historyOperations,
       { ordered: false },
     );
 
-    // 2. Update latest vehicle positions
-    const latestOperations = validLocations.map((location) => ({
+    // 2. Update latest vehicle positions, using only the newest point per
+    // vehicle (history batches hold many points per vehicle).
+    const newestByVehicle = new Map<string, TrackerLocation>();
+    for (const location of validLocations) {
+      const current = newestByVehicle.get(location.externalVehicleId);
+      if (!current || location.gpsTime > current.gpsTime) {
+        newestByVehicle.set(location.externalVehicleId, location);
+      }
+    }
+
+    const latestOperations = [...newestByVehicle.values()].map((location) => ({
       updateOne: {
         filter: {
           integrationId: integrationObjectId,
@@ -114,15 +123,28 @@ export class LocationPersistenceService {
       },
     }));
 
-    await this.latestPositionModel.bulkWrite(
-      latestOperations,
-      { ordered: false },
-    );
+    try {
+      await this.latestPositionModel.bulkWrite(latestOperations, {
+        ordered: false,
+      });
+    } catch (error) {
+      // E11000: the stored latest position is already newer, so the filter
+      // did not match and the upsert hit the unique index. Expected; ignore.
+      const writeErrors =
+        (error as { writeErrors?: { code?: number }[] }).writeErrors ?? [];
+      const onlyDuplicates =
+        writeErrors.length > 0 && writeErrors.every((e) => e.code === 11000);
+      if (!onlyDuplicates && (error as { code?: number }).code !== 11000) {
+        throw error;
+      }
+    }
 
     return {
       received: locations.length,
       valid: validLocations.length,
       saved: validLocations.length,
+      // New history points (duplicates of already-stored points are not counted).
+      inserted: historyResult.upsertedCount,
     };
   }
 }

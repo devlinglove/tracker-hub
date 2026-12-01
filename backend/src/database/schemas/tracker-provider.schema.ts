@@ -1,10 +1,5 @@
-
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Schema as MongooseSchema } from 'mongoose';
-import { AuthenticationType } from 'src/common/enums/authentication-type.enum';
-import { CredentialPlacement } from 'src/common/enums/credential-placement.enum';
-import { HttpMethod } from 'src/common/enums/http-method.enum';
-import { TokenConfig, TokenConfigSchema } from './provider/token-config.schema';
 import { AuthenticationConfig, AuthenticationConfigSchema } from './provider/auth-config.schema';
 import { ProviderEndpoints, ProviderEndpointsSchema } from './provider/provider-endpoints.schema';
 
@@ -38,6 +33,7 @@ export class TrackerProvider {
   })
   authentication: AuthenticationConfig;
 
+  /** Saved for the provider's adapter; test-connection does not call them. */
   @Prop({
     type: ProviderEndpointsSchema,
     required: true,
@@ -57,5 +53,4 @@ export class TrackerProvider {
 export const TrackerProviderSchema =
   SchemaFactory.createForClass(TrackerProvider);
 
-TrackerProviderSchema.index({ code: 1 }, { unique: true });
 TrackerProviderSchema.index({ isActive: 1 });

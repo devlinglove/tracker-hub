@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { IntegrationAuthentication } from '../../common/interfaces/authentication.interface';
+import { IntegrationCredentials } from '../../common/interfaces/authentication.interface';
 import {
   createCipheriv,
   createDecipheriv,
@@ -75,40 +75,23 @@ export class CredentialCipherService {
     return JSON.parse(plain.toString('utf8'));
   }
 
-  /** Authentication object ready to persist: credentials encrypted. */
-  toStored(auth: IntegrationAuthentication): Record<string, unknown> {
-    const { credentials, ...rest } = auth as IntegrationAuthentication & {
-      credentials?: Record<string, unknown>;
-    };
-    return credentials
-      ? { ...rest, credentials: this.encrypt(credentials) }
-      : { ...rest };
+  /** Credentials ready to persist: encrypted, or undefined when empty. */
+  toStored(credentials: IntegrationCredentials | undefined) {
+    if (!credentials || Object.keys(credentials).length === 0) return undefined;
+    return this.encrypt(credentials);
   }
 
-  /** Stored authentication back to the runtime shape with plain credentials. */
-  toRuntime(
-    stored: Record<string, any> | undefined,
-  ): IntegrationAuthentication {
-    if (!stored?.type) return { type: 'none' } as IntegrationAuthentication;
-    const credentials = this.decrypt(stored.credentials);
-    return (
-      credentials ? { ...stored, credentials } : { ...stored }
-    ) as IntegrationAuthentication;
+  /** Stored credentials back to plain values ({} when none are stored). */
+  toRuntime(stored: unknown): IntegrationCredentials {
+    return this.decrypt(stored) ?? {};
   }
 
-  /**
-   * Authentication safe to return from the API: secrets removed, plus a list
-   * of which credential fields are set so the UI can show "saved".
-   */
-  toPublic(stored: Record<string, any> | undefined) {
-    if (!stored) return { type: 'none', credentialsSet: [] as string[] };
-    const { credentials, ...rest } = stored;
-    let credentialsSet: string[] = [];
+  /** Names of the credential fields that are set, safe to return from the API. */
+  credentialKeys(stored: unknown): string[] {
     try {
-      credentialsSet = Object.keys(this.decrypt(credentials) ?? {});
+      return Object.keys(this.decrypt(stored) ?? {});
     } catch {
-      credentialsSet = [];
+      return [];
     }
-    return { ...rest, credentialsSet };
   }
 }
